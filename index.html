@@ -604,6 +604,24 @@ function pickGroupClues(cands, per) {
 }
 let S_headers = [];
 function pollUsable(group, people) { S_headers = G.setup.headers; return group.cols.filter(ci => pollClue(group, ci, people.map((p, k) => ({ id: 'x' + k, row: p.row })))).length; }
+/* ---- load a hand-built board (JSON) ---- */
+function loadBoardFile(text) {
+  let B; try { B = JSON.parse(text); } catch (e) { toast("That board file couldn't be read."); return; }
+  if (!B || !Array.isArray(B.players) || !Array.isArray(B.rounds)) { toast("That doesn't look like a board file."); return; }
+  const ids = {}; G.players = B.players.map(n => { const id = 'p' + uid(); ids[String(n).toLowerCase()] = id; return { id, name: String(n), score: 0 }; });
+  const who = n => ids[String(n || '').toLowerCase()] || null;
+  G.rounds = B.rounds.map(r => ({ name: r.name, base: r.base, cats: r.cats.map(c => ({ title: c.title, q: c.title, clues: c.clues.map((x, k) => {
+    const cl = { val: r.base * (k + 1), text: x.text || '', sid: who(x.who), used: false, dd: x.special === 'duel', wheel: x.special === 'wheel' };
+    if (x.ans != null) cl.ans = x.ans; if (x.note) cl.note = x.note; if (x.full) cl.full = x.full; if (x.special === 'duel') cl.duel = x.duel || cfg().duels[0];
+    if (x.special === 'duel') cl.text = cl.text || 'Daily Double Duel'; if (x.special === 'wheel') cl.text = cl.text || 'Wheel of Friendship';
+    return cl; }) })) }));
+  if (B.title) G.title = B.title;
+  if (B.rounds.length > 1) cfg().rounds = 2;
+  if (B.duels) cfg().duels = B.duels.slice();
+  G.final = Object.assign({ mode: 'write', cat: '', text: '', answer: '' }, B.final || {}, { mode: 'write' });
+  G.setup = null; G.current = null; G.roundIdx = 0; G.phase = 'review'; save(); render();
+  toast(`Loaded ${G.players.length} players and ${G.rounds.length} round(s).`);
+}
 function setupPeople() {
   const s = G.setup; const byName = new Map();
   for (const r of s.rows) { const nm = (r[s.nameCol] || '').trim(); if (nm) byName.set(nm.toLowerCase(), { name: nm, row: r }); } // latest submission wins
@@ -902,6 +920,7 @@ function viewSetup() {
       <p>Load your friends' questionnaire answers. In Google Forms, go to <b>Responses → Link to Sheets</b>, then in the sheet choose <b>File → Download → CSV</b>. Each question becomes a category. Each friend's answer becomes a clue, and the correct response is <i>“Who is ___?”</i></p>
       <div class="row" style="margin:.8rem 0"><label class="row" style="gap:.4rem"><b>Game title</b></label><input data-f="title" value="${esc(G.title)}" style="max-width:340px"></div>
       <div class="row"><label class="gold" style="display:inline-block;background:var(--gold);padding:.6em 1em;border-radius:10px;font-weight:800;cursor:pointer">⬆ Upload responses CSV<input type="file" accept=".csv,text/csv" data-f="file" class="hidden"></label>
+        <label style="display:inline-block;background:var(--board);color:#fff;padding:.6em 1em;border-radius:10px;font-weight:800;cursor:pointer">📋 Load board file<input type="file" accept=".json,application/json" data-f="boardfile" class="hidden"></label>
         <button class="pink" data-a="sample">Try it with sample answers</button></div>
       <details style="margin-top:.8rem"><summary class="muted">…or paste CSV text</summary><textarea rows="5" data-f="paste" placeholder="Paste CSV here"></textarea><button class="small" data-a="usepaste" style="margin-top:.4rem;background:var(--board);color:#fff">Use pasted text</button></details>
     </div>`;
@@ -939,7 +958,7 @@ function viewReview() {
   const opts = (sel) => G.players.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   let html = `<div class="panel" style="max-width:1300px"><div class="card"><h2>Review the board</h2>
     <p class="muted">Edit any clue to make it funnier or less of a giveaway. Each clue's correct response is shown under it. Pink outlines are Daily Double Duels (★) with their challenge, gold outlines are Wheel of Friendship cards (🎡). Click either icon to move them.</p>
-    <div class="row"><button class="ghost" data-a="tosetup" style="color:var(--ink);box-shadow:inset 0 0 0 2px #c9cdf0">← Categories</button><button class="gold" data-a="build">🔀 Reshuffle clues</button><button class="pink" data-a="tolobby">Looks good → Lobby</button></div></div>`;
+    <div class="row"><button class="ghost" data-a="tosetup" style="color:var(--ink);box-shadow:inset 0 0 0 2px #c9cdf0">← Categories</button>${G.setup ? '<button class="gold" data-a="build">🔀 Reshuffle clues</button>' : ''}<button class="pink" data-a="tolobby">Looks good → Lobby</button></div></div>`;
   G.rounds.forEach((r, ri) => {
     html += `<div class="card review-round"><h2>${esc(r.name)}</h2><div class="review-grid" style="grid-template-columns:repeat(${r.cats.length},minmax(150px,1fr))">`;
     r.cats.forEach((c, ci) => {
@@ -947,7 +966,8 @@ function viewReview() {
       c.clues.forEach((cl, k) => {
         html += `<div class="review-clue ${cl.dd ? 'dd' : ''}" style="${cl.wheel ? 'border-color:var(--gold)' : ''}"><div class="meta"><span>${money(cl.val)}</span><button class="small" title="Daily Double" data-a="toggledd" data-r="${ri}" data-c="${ci}" data-k="${k}" style="background:${cl.dd ? 'var(--pink)' : '#eee'};color:${cl.dd ? '#fff' : '#999'}">★</button><button class="small" title="Wheel card" data-a="togglewc" data-r="${ri}" data-c="${ci}" data-k="${k}" style="background:${cl.wheel ? 'var(--gold)' : '#eee'};color:${cl.wheel ? '#0b0e24' : '#999'}">🎡</button></div>
           <textarea data-f="rtext" data-r="${ri}" data-c="${ci}" data-k="${k}">${esc(cl.text)}</textarea>
-          ${cl.ans != null ? `<input data-f="rans" data-r="${ri}" data-c="${ci}" data-k="${k}" value="${esc(cl.ans)}" title="Correct response" style="font-size:.8rem;margin-top:.3rem;padding:.25em .4em">` : `<select data-f="rsid" data-r="${ri}" data-c="${ci}" data-k="${k}">${opts(cl.sid)}</select>`}
+          ${(cl.dd || cl.wheel) && !cl.sid && cl.ans == null ? '' : cl.ans != null ? `<input data-f="rans" data-r="${ri}" data-c="${ci}" data-k="${k}" value="${esc(cl.ans)}" title="Correct response" style="font-size:.8rem;margin-top:.3rem;padding:.25em .4em">` : `<select data-f="rsid" data-r="${ri}" data-c="${ci}" data-k="${k}">${opts(cl.sid)}</select>`}
+          ${cl.full != null ? `<input data-f="rfull" data-r="${ri}" data-c="${ci}" data-k="${k}" value="${esc(cl.full)}" title="Full response shown at the reveal" style="font-size:.75rem;margin-top:.3rem;padding:.2em .4em;color:#5b6190">` : ''}
           ${cl.dd ? `<select data-f="rduel" data-r="${ri}" data-c="${ci}" data-k="${k}" title="Duel challenge" style="background:#ffe3ef">${cfg().duels.map(x => `<option ${x === cl.duel ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div>`;
       });
       html += `</div>`;
@@ -1033,7 +1053,7 @@ function viewClue() {
     ctrls = `<button class="gold eq" data-a="reveal">Skip, reveal answer <span class="kbd">R</span></button><button class="pink eq" data-a="open">Open buzzers <span class="kbd">Space</span></button>`;
   }
   return `<div class="cluescreen"><div class="cluehead"><span>${esc(cat.title)}</span><span class="v">${money(val)}</span></div>${banner}
-    <div class="cluetext ${cl.text.length > 90 ? 'small' : ''}">${c.revealed || c.shown ? `<div><div style="margin-bottom:1rem">${esc(cl.text)}</div><div class="answer">${esc(clueAnswer(cl))}</div>${cl.note ? `<div style="font-family:var(--ui);font-weight:800;font-size:clamp(1rem,2.4vw,1.7rem);margin-top:.6rem;text-transform:none;color:var(--lav)">${esc(cl.note)}</div>` : ''}</div>` : esc(cl.text)}</div>
+    <div class="cluetext ${cl.text.length > 90 ? 'small' : ''}">${c.revealed || c.shown ? `<div><div style="margin-bottom:1rem">${esc(cl.text)}</div><div class="answer">${esc(clueAnswer(cl))}</div>${cl.full ? `<div style="font-family:var(--ui);font-weight:600;font-size:clamp(1rem,2.2vw,1.6rem);margin-top:.7rem;text-transform:none;color:#fff;line-height:1.35">${esc(cl.full)}</div>` : ''}${cl.note ? `<div style="font-family:var(--ui);font-weight:800;font-size:clamp(1rem,2.4vw,1.7rem);margin-top:.6rem;text-transform:none;color:var(--lav)">${esc(cl.note)}</div>` : ''}</div>` : esc(cl.text)}</div>
     <div class="controls"><div class="status">${status}</div>${ctrls}</div></div>`;
 }
 
@@ -1266,7 +1286,7 @@ function onClick(e) {
     case 'usepaste': { const t = $('[data-f="paste"]'); if (t && t.value.trim()) loadCSV(t.value); break; }
     case 'resume': try { G = JSON.parse(lsGet(SAVE_KEY)); cfg(); listen(); commit(); } catch (err) { toast("Couldn't read the saved game."); } break;
     case 'clearcsv': G.setup = null; render(); break;
-    case 'build': buildBoard(); break;
+    case 'build': if (G.setup) buildBoard(); break;
     case 'tosetup': G.phase = 'setup'; save(); render(); break;
     case 'toreview': G.phase = 'review'; commit(); break;
     case 'tolobby': if (G.final && !finalReady()) toast('Heads up: no Final Jeopardy question yet. The game will end after the last round.'); G.phase = 'lobby'; commit(); break;
@@ -1336,6 +1356,7 @@ function onInput(e) {
     case 'rtitle': G.rounds[R].cats[C].title = t.value; save(); break;
     case 'rtext': G.rounds[R].cats[C].clues[K].text = t.value; save(); break;
     case 'rans': G.rounds[R].cats[C].clues[K].ans = t.value; save(); break;
+    case 'rfull': G.rounds[R].cats[C].clues[K].full = t.value; save(); break;
     case 'ftitle': G.final.cat = t.value; save(); break;
     case 'ftext': G.final.text = t.value; save(); break;
     case 'fanswer': G.final.answer = t.value; save(); break;
@@ -1350,6 +1371,7 @@ function onChange(e) {
   const R = +t.dataset.r, C = +t.dataset.c, K = +t.dataset.k;
   switch (f) {
     case 'file': { const file = t.files && t.files[0]; if (file) file.text().then(loadCSV); break; }
+    case 'boardfile': { const file = t.files && t.files[0]; if (file) file.text().then(loadBoardFile); break; }
     case 'assign': s.assign[i] = t.value; render(); break;
     case 'gassign': s.assign[t.dataset.g] = t.value; render(); break;
     case 'namecol': { s.nameCol = +t.value; const pset = new Set((s.groups || []).flatMap(g => g.cols)); s.qcols = s.headers.map((h, j) => j).filter(j => j !== s.nameCol && !pset.has(j) && !/^timestamp$|email address|^email$|score/i.test(s.headers[j])); s.qcols.forEach(j => { if (!s.assign[j]) s.assign[j] = 'skip'; if (!s.titles[j]) s.titles[j] = shortTitle(s.headers[j]); }); render(); break; }
